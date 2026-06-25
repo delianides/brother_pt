@@ -18,6 +18,8 @@ The following printers are supported by this package (✓ means verified by the 
  * PT-P710BT (✓)
  * PT-E550W
  * PT-P750W 
+ * PT-E560BT (✓) — newer "P-touch EDGE" model; uses a distinct print sequence
+   (selected automatically). Prints, cuts and ejects correctly.
 
 Planned (not officially supported yet)
  * PT-P900
@@ -62,40 +64,92 @@ pip install --upgrade git+https://github.com/treideme/brother_pt.git
 
 ## Usage
 
-The main user interface of this package is the command line tool `brother_pt`.
+The main user interface of this package is the command line tool `brother_pt`
+(equivalently `python -m brother_pt`).
 ```
-    Usage: brother_pt [OPTIONS] COMMAND [ARGS]...
-    
-      Command line interface for the brother_pt Python package.
-    
-    Options:
-      -p, --printer <SN>              Serial number of a connected printer
-      --debug
-      --version                       Show the version and exit.
-      --help                          Show this message and exit.
-    
-    Commands:
-      discover  find connected label printers
-      info      list available labels, models etc.
-      print     Print a label
+    usage: brother_pt [-h] [-p PRINTER] [-d] [-v] {discover,info,print} ...
+
+    Command line interface for the brother_pt Python package.
+
+    positional arguments:
+      {discover,info,print}
+                            Commands:
+        discover            Discover supported printers
+        info                List information about a connected printer
+
+    options:
+      -h, --help            show this help message and exit
+      -p PRINTER, --printer PRINTER
+                            Serial number of a connected printer (default: None)
+      -d, --debug           Debugging output (default: False)
+      -v, --version         Show the version and exit. (default: False)
 ```
 
 The global options are followed by a command such as `info` or `print`.
 The most important command is the `print` command and here is its CLI signature:
 
-    Usage: brother_pt print [OPTIONS] IMAGE [IMAGE] ...
-    
-      Print a label of the provided IMAGE.
-    
-    Options:
-      -r, --rotate [auto|0|90|180|270]
-                                      Rotate the image (counterclock-wise) by this
-                                      amount of degrees.
-      -t, --threshold FLOAT           The threshold value (in percent) to
-                                      discriminate between black and white pixels.
-      --no-cut                        Don't cut the tape after printing the label.
-      --margin                        Print margin 
-      --help                          Show this message and exit.
+    usage: brother_pt print [-h] [-r {auto,0,90,180,270}] [-m MARGIN] -f FILE
+
+    options:
+      -h, --help            show this help message and exit
+      -r {auto,0,90,180,270}, --rotate {auto,0,90,180,270}
+                            Rotate the image (counter clock-wise) by this amount
+                            of degrees. (default: auto)
+      -m MARGIN, --margin MARGIN
+                            Print margin in dots.
+      -f FILE, --file FILE  Image file to print
+
+For example, to print an image on a connected printer:
+
+```bash
+brother_pt print -f label.png
+```
+
+## Use as a Python library
+
+The package can be imported and used directly from other projects. Add it as a
+dependency (e.g. `uv add brother_pt` / `pip install brother_pt`, or from git) and
+import the public API:
+
+```python
+from PIL import Image
+from brother_pt import BrotherPt, find_printers
+
+# Discover connected, supported printers (optionally filter by serial number)
+printers = find_printers()
+for dev in printers:
+    print(dev.manufacturer, dev.product, dev.serial_number)
+
+# Connect to the first supported printer (or pass a serial number)
+printer = BrotherPt()                      # BrotherPt(serial="...") to target one
+
+# Read status
+print(printer.media_width, "mm",
+      printer.media_type.name,             # MediaType enum
+      printer.tape_color.name,             # TapeColor enum
+      printer.text_color.name)             # TextColor enum
+
+# Print a PIL image. The correct command sequence for the connected model
+# (including the PT-E560BT) is selected automatically.
+printer.print_image(Image.open("label.png"))
+```
+
+`print_image` auto-rotates the image to the tape when one dimension already
+matches the tape's print height, but it does **not** scale. For an arbitrary
+image, resize it to the tape's print height first — e.g. for 12 mm tape the
+print height is 70 px:
+
+```python
+from brother_pt.cmd import MediaWidthToTapeMargin
+
+img = Image.open("label.png").convert("L")
+h = MediaWidthToTapeMargin.to_print_width(printer.media_width)   # 70 for 12 mm
+img = img.resize((round(img.width * h / img.height), h))
+printer.print_image(img)
+```
+
+Public API: `BrotherPt`, `find_printers`, and the `MediaType` / `TapeColor` /
+`TextColor` / `SupportedPrinterIDs` enums (`from brother_pt import ...`).
 
 ## Author
 

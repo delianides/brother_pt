@@ -13,4 +13,22 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 """
-VERSION = '1.0'
+__version__ = '1.0'
+# Backwards-compatible alias (referenced by __main__.py and older callers).
+VERSION = __version__
+
+# Public API for use as a library, e.g.:
+#     from brother_pt import BrotherPt, find_printers
+from .printer import BrotherPt, find_printers
+from .cmd import MediaType, TapeColor, TextColor, SupportedPrinterIDs
+
+__all__ = [
+    "BrotherPt",
+    "find_printers",
+    "MediaType",
+    "TapeColor",
+    "TextColor",
+    "SupportedPrinterIDs",
+    "__version__",
+    "VERSION",
+]

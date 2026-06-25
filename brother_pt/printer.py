@@ -14,6 +14,7 @@
    limitations under the License.
 """
 import sys
+import time
 
 import usb.core
 import usb.util
@@ -21,6 +22,14 @@ import warnings
 
 from .cmd import *
 from .raster import *
+
+# Upper bound on how long the classic print_data() path waits for the printer
+# to report completion after the print command. Without this, a printer that
+# never sends PRINTING_COMPLETED on the notification channel keeps the read loop
+# alive indefinitely, hanging the CLI. (D460BT-generation models use their own
+# path, __print_data_d460bt, which self-completes and does not wait — see
+# CLAUDE.md.)
+PRINT_COMPLETION_TIMEOUT_S = 60
 
 
 def find_printers(serial=None):
@@ -73,9 +82,9 @@ class BrotherPt:
                 raise RuntimeError("IO timeout while writing to printer")
         return length
 
-    def __read(self, length: int = 0x80) -> bytes:
+    def __read(self, length: int = 0x80, timeout_ms: int = USB_TRX_TIMEOUT_MS) -> bytes:
         try:
-            data = self._dev.read(USB_IN_EP_ID, length, USB_TRX_TIMEOUT_MS)
+            data = self._dev.read(USB_IN_EP_ID, length, timeout_ms)
         except usb.core.USBError as e:
             raise RuntimeError("IO timeout while reading from printer")
         return data
@@ -109,7 +118,30 @@ class BrotherPt:
     def text_color(self) -> TextColor:
         return self._text_color
 
+    @staticmethod
+    def _decode_error(res) -> str:
+        """Return a human-readable message if `res` is an error status, else ''."""
+        if len(res) < STATUS_MESSAGE_LENGTH:
+            return ''
+        if res[StatusOffsets.STATUS_TYPE] != StatusType.ERROR_OCCURRED:
+            return ''
+        parts = []
+        e1 = res[StatusOffsets.ERROR_INFORMATION_1]
+        e2 = res[StatusOffsets.ERROR_INFORMATION_2]
+        if e1 & 0x01: parts.append('no media')
+        if e1 & 0x04: parts.append('cutter jam')
+        if e1 & 0x08: parts.append('low batteries')
+        if e1 & 0x40: parts.append('high-voltage adapter')
+        if e2 & 0x01: parts.append('wrong media (check size)')
+        if e2 & 0x10: parts.append('cover open')
+        if e2 & 0x20: parts.append('overheating')
+        return '|'.join(parts) if parts else 'unknown printer error'
+
     def print_data(self, data:bytes, margin_px:int):
+        if self._dev.idProduct in D460BT_MAGIC_IDS:
+            self.__print_data_d460bt(data)
+            return
+
         self.__write(enter_dynamic_command_mode())
         self.__write(enable_status_notification())
         self.__write(print_information(data, self.media_width))
@@ -120,35 +152,50 @@ class BrotherPt:
         for cmd in gen_raster_commands(data):
             self.__write(cmd)
         self.__write(print_with_feeding())
+        deadline = time.monotonic() + PRINT_COMPLETION_TIMEOUT_S
         while True:
+            if time.monotonic() > deadline:
+                raise RuntimeError(
+                    "printer entered printing but did not report completion "
+                    "within %d s; it may be stuck (some models are not "
+                    "supported for printing)" % PRINT_COMPLETION_TIMEOUT_S)
             res = self.__read()
             if len(res) > 0:
                 if res[StatusOffsets.STATUS_TYPE] == StatusType.PRINTING_COMPLETED:
                     # absorb phase change message
                     self.__read()
                     break
-                elif res[StatusOffsets.STATUS_TYPE] == StatusType.ERROR_OCCURRED:
-                    error_message = ''
-                    if res[8]: # Error 1
-                        if res[8] & 0x01:
-                            error_message += 'no media|'
-                        if res[8] & 0x04:
-                            error_message += 'cutter jam|'
-                        if res[8] & 0x08:
-                            error_message += 'low batteries|'
-                        if res[8] & 0x40:
-                            error_message += 'high-voltage adapter|'
-                        pass
-                    if res[9]: # Error 2
-                        if res[9] & 0x01:
-                            error_message += 'wrong media (check size)|'
-                        if res[9] & 0x10:
-                            error_message += 'cover open|'
-                        if res[9] & 0x20:
-                            error_message += 'overheating|'
-                    if len(error_message) > 0:
-                        error_message = error_message[:-1]
+                error_message = self._decode_error(res)
+                if error_message:
                     raise RuntimeError(error_message)
+
+    def __print_data_d460bt(self, data: bytes):
+        """Print sequence for D460BT-generation models (e.g. PT-E560BT).
+
+        Differs from the classic sequence: print-information n9=0x02, the
+        ESC i d magic command, raw uncompressed raster, and no auto-cut /
+        status-notify / compression commands. The n9=0x02 makes the printer
+        feed the last of the label and stop cleanly, so completion is NOT
+        reported reliably on the notification channel -- we only do a brief,
+        best-effort read to surface an immediate error, then return.
+        """
+        self.__write(enter_dynamic_command_mode())
+        self.__write(print_information_d460(data, self.media_width))
+        self.__write(d460bt_magic())
+        for cmd in gen_raster_commands_uncompressed(data):
+            self.__write(cmd)
+        self.__write(print_with_feeding())
+        for _ in range(3):
+            try:
+                res = self.__read(timeout_ms=3000)
+            except RuntimeError:
+                break  # printer quiet -> job self-completes via the n9=0x02 magic
+            if len(res) > 0:
+                error_message = self._decode_error(res)
+                if error_message:
+                    raise RuntimeError(error_message)
+                if res[StatusOffsets.STATUS_TYPE] == StatusType.PRINTING_COMPLETED:
+                    break
 
     def print_image(self, image: Image, margin_px: int = 0):
         self.update_status()
