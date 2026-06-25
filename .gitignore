@@ -1,4 +1,7 @@
 .idea
 venv
+.venv
 *.png
 __pycache__
+dist/
+*.egg-info/

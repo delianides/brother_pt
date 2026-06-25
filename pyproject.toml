@@ -1,0 +1,29 @@
+[project]
+name = "brother_pt"
+description = "Python package for the raster language protocol of the Brother PT series of connected label printers"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Thomas Reidemeister" }]
+dynamic = ["version"]
+dependencies = [
+    "pyusb>=1.2.1",
+    "Pillow>=10.0.0",
+    "packbits>=0.6",
+]
+
+[project.urls]
+Homepage = "https://github.com/treideme/brother_pt"
+
+[project.scripts]
+brother_pt = "brother_pt.__main__:cli"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "brother_pt/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["brother_pt"]

@@ -29,6 +29,16 @@ class SupportedPrinterIDs(IntEnum):
     E550W = 0x2060
     P750W = 0x2062
     P710BT = 0x20af
+    E560BT = 0x2203
+
+
+# Product IDs whose firmware needs the "D460BT magic" print sequence (newer
+# P-touch EDGE / D460BT generation). Verified on the PT-E560BT. These differ
+# from the classic models: print-information n9=0x02 ("feed the last of the
+# label and properly stop printing"), an extra ESC i d magic command, raw
+# uncompressed raster, and none of the auto-cut/notify/compression commands.
+# Sequence reverse-engineered from ptouch-print; see CLAUDE.md.
+D460BT_MAGIC_IDS = frozenset({SupportedPrinterIDs.E560BT})
 
 
 STATUS_MESSAGE_LENGTH = 32
@@ -194,6 +204,24 @@ def print_information(data: bytes, media_width_mm: int):
     return data
 
 
+def print_information_d460(data: bytes, media_width_mm: int):
+    # D460BT-generation variant of print_information.
+    # n1 (validity flags) = 0x00 and n9 = 0x02. n9=0x02 makes the printer feed
+    # the last of the label and stop printing cleanly (fixes the label parking
+    # in the head-to-cutter dead zone and the "Printing..." panel hang).
+    # [1B 69 7A {00 00 <width> 00 <raster lines 4 bytes> 02 00}]
+    return b"\x1B\x69\x7A\x00\x00"+media_width_mm.to_bytes(1, 'little')+b"\x00" + \
+           (len(data) >> 4).to_bytes(4, 'little') + \
+           b"\x02\x00"
+
+
+def d460bt_magic():
+    # D460BT magic margin/spacing command [1B 69 64 {01 00 4D 00}].
+    # n1/n2 = length margin (1px); n3 MUST be 0x4D or the print is corrupted;
+    # n4 reserved. Sent right after print_information, before raster data.
+    return b"\x1B\x69\x64\x01\x00\x4D\x00"
+
+
 def set_mode(mode: Mode = Mode.AUTO_CUT):
     # set to auto-cut, no mirror printing [1B 69 4D {40}]
     return b"\x1B\x69\x4D" +\
@@ -231,6 +259,18 @@ def gen_raster_commands(rasterized_image: bytes):
                   packed_line
             cmd_buffer.append(cmd)
 
+    return cmd_buffer
+
+
+def gen_raster_commands_uncompressed(rasterized_image: bytes):
+    # Raw (uncompressed) raster transfer, one command per line:
+    # [47 <line length 2 bytes LE> <line bytes>]. Used by D460BT-generation
+    # models, which do not use TIFF/packbits compression. Every line is sent
+    # (no zero-line 5A optimization).
+    cmd_buffer = []
+    for i in range(0, len(rasterized_image), LINE_LENGTH_BYTES):
+        line = bytes(rasterized_image[i:i + LINE_LENGTH_BYTES])
+        cmd_buffer.append(b'\x47' + len(line).to_bytes(2, "little") + line)
     return cmd_buffer
 
 
